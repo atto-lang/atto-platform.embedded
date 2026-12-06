@@ -1,0 +1,51 @@
+name: Cortex-M mailbox link smoke (not board execution)
+on:
+  pull_request:
+    paths:
+      - 'src/ores_embedded_mailbox.c'
+      - 'include/ores_embedded_mailbox.h'
+      - 'tests/cortexm_mailbox_link_smoke.*'
+      - '.github/workflows/cortexm-mailbox-link-smoke.yml'
+      - 'CMakeLists.txt'
+  push:
+    branches: [main]
+    paths:
+      - 'src/ores_embedded_mailbox.c'
+      - 'include/ores_embedded_mailbox.h'
+      - 'tests/cortexm_mailbox_link_smoke.*'
+      - '.github/workflows/cortexm-mailbox-link-smoke.yml'
+      - 'CMakeLists.txt'
+permissions:
+  contents: read
+jobs:
+  link:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ARM cross-link tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld binutils
+      - name: Execute host fixture and cross-link ARM profiles
+        run: |
+          set -euo pipefail
+          clang --version
+          for cc in gcc clang; do
+            "$cc" -std=c11 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -Iinclude src/ores_embedded_mailbox.c tests/cortexm_mailbox_link_smoke.c -o "$RUNNER_TEMP/host-$cc"
+            "$RUNNER_TEMP/host-$cc"
+            echo "HOST_SMOKE_PASS $cc"
+          done
+          for cpu in cortex-m0 cortex-m4; do
+            for opt in O0 O2 Os; do
+              image="$RUNNER_TEMP/$cpu-$opt.elf"
+              clang --target=arm-none-eabi -mcpu="$cpu" -mthumb -std=c11 -"$opt" -ffreestanding -fno-builtin -fno-common -Wall -Wextra -Wpedantic -Werror -DATTO_CORTEXM_LINK_SMOKE -Iinclude -nostdlib -fuse-ld=lld -Wl,--no-undefined,-T,tests/cortexm_mailbox_link_smoke.ld src/ores_embedded_mailbox.c tests/cortexm_mailbox_link_smoke.c -o "$image"
+              test -z "$(nm -u "$image")"
+              readelf -h "$image" | grep -E 'Class:.*ELF32'
+              readelf -h "$image" | grep -E 'Type:.*EXEC'
+              readelf -h "$image" | grep -E 'Machine:.*ARM'
+              size "$image"
+              readelf -x .vectors "$image"
+              echo "ARM_LINK_PASS $cpu $opt"
+            done
+          done
